@@ -1,0 +1,5 @@
+work/
+build_work/
+*.keystore
+*.idsig
+*.apk.idsig

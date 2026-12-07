@@ -1,0 +1,46 @@
+name: Patch MCPE 1.0.5 (120FPS + Graphics)
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_path:
+        description: 'Path to source APK in repo'
+        required: true
+        default: 'minecraft-pe-1-0-5.apk'
+      out_name:
+        description: 'Output APK name'
+        required: true
+        default: 'minecraft-pe-1-0-5-patched-120fps.apk'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apktool zipalign aapt
+          echo "apktool version:" && apktool --version || true
+
+      - name: Apply patch and rebuild APK
+        run: |
+          python3 scripts/apply_120fps_graphics_patch.py \
+            --apk "${{ github.event.inputs.apk_path }}" \
+            --out "${{ github.event.inputs.out_name }}" \
+            --workdir build_work
+
+      - name: Upload patched APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: patched-apk
+          path: ${{ github.event.inputs.out_name }}
+          if-no-files-found: error
