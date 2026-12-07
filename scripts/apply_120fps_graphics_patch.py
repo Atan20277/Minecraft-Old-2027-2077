@@ -108,7 +108,7 @@ def patch_prisma_ultra_shaders(apk_dir: Path):
     # "Prisma Ultra" + Distant Horizon visual tweaks (asset-only, no resource pack needed).
     frag = apk_dir / 'assets/resource_packs/vanilla/shaders/renderchunk.fragment'
     if frag.exists():
-        txt = frag.read_text(encoding='utf-8', errors='ignore')
+        txt = frag.read_text(encoding='utf-8', errors='ignore').replace('\r\n','\n')
         orig = txt
 
         old = """#ifdef FOG
@@ -174,7 +174,7 @@ def patch_prisma_ultra_shaders(apk_dir: Path):
     # Vertex shader: push fog farther (Distant Horizon feel)
     vert = apk_dir / 'assets/resource_packs/vanilla/shaders/renderchunk.vertex'
     if vert.exists():
-        txt = vert.read_text(encoding='utf-8', errors='ignore')
+        txt = vert.read_text(encoding='utf-8', errors='ignore').replace('\r\n','\n')
         orig = txt
         old = """#ifdef FOG
 	#ifdef FANCY
@@ -208,7 +208,7 @@ def patch_prisma_ultra_shaders(apk_dir: Path):
     # Sky: slightly richer sky tint by biasing mix toward CURRENT_COLOR less aggressively
     sky = apk_dir / 'assets/resource_packs/vanilla/shaders/sky.vertex'
     if sky.exists():
-        txt = sky.read_text(encoding='utf-8', errors='ignore')
+        txt = sky.read_text(encoding='utf-8', errors='ignore').replace('\r\n','\n')
         orig = txt
         txt = txt.replace(
             "color = mix( CURRENT_COLOR, FOG_COLOR, COLOR.r );",
