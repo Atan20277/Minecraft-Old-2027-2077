@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse, re, shutil, subprocess, sys
 from pathlib import Path
+from PIL import Image, ImageEnhance, ImageStat
 
 def run(cmd, cwd=None):
     print('+', ' '.join(cmd))
@@ -16,9 +17,6 @@ def patch_general_section(path: Path):
     # Expose particle render distance on pocket/holographic by removing ignored lines for those blocks
     txt = re.sub(r'("option_slider_6@settings_common\.option_slider"\s*:\s*\{)\s*"ignored"\s*:\s*"\(\$pocket_edition or \$is_holographic\)"\s*,', r'\1', txt)
     txt = re.sub(r'("option_slider_7@settings_common\.option_slider"\s*:\s*\{)\s*"ignored"\s*:\s*"\(\$pocket_edition or not \$is_holographic\)"\s*,', r'\1', txt)
-    # Change render distance label to hint "Distant Horizon" (cosmetic) - keep binding same
-    txt = txt.replace('"$option_label": "#render_distance_slider_label",',
-                      '"$option_label": "#render_distance_slider_label",')
     if txt == orig:
         print('WARN: no UI changes applied to', path)
     else:
@@ -48,6 +46,8 @@ def patch_options_txt_default(path: Path):
         'gfx_field_of_view': '1.0',
         'gfx_gamma': '1.0',
         'gfx_viewbobbing': '1',
+        'gfx_smoothlighting': '1',
+        'gfx_gui_scale': '0',
     }.items():
         txt = set_kv(txt, k, v)
     if txt != orig:
@@ -104,66 +104,168 @@ def inject_120hz_smali(smali_root: Path):
     print('patched 120Hz smali in', path)
     return True
 
-def patch_prisma_visuals(apk_dir: Path):
-    # "Prisma Ultra" visual shader tweaks (safe, asset-only).
-    # 1) Reduce fog strength for "Distant Horizon" feel and add slight vibrance/saturation boost.
+def patch_prisma_ultra_shaders(apk_dir: Path):
+    # "Prisma Ultra" + Distant Horizon visual tweaks (asset-only, no resource pack needed).
     frag = apk_dir / 'assets/resource_packs/vanilla/shaders/renderchunk.fragment'
     if frag.exists():
         txt = frag.read_text(encoding='utf-8', errors='ignore')
         orig = txt
+
         old = """#ifdef FOG
 \tdiffuse.rgb = mix( diffuse.rgb, fogColor.rgb, fogColor.a );
 #endif"""
         new = """#ifdef FOG
-\t// Prisma Ultra / Distant Horizon: reduce fog to reveal farther terrain
-\tdiffuse.rgb = mix( diffuse.rgb, fogColor.rgb, fogColor.a * 0.25 );
+\t// Distant Horizon: keep atmosphere but reveal far terrain
+\tfloat dhFog = pow(clamp(fogColor.a, 0.0, 1.0), 1.35) * 0.22;
+\t#ifdef NEAR_WATER
+\t\tdhFog *= 0.65;
+\t#endif
+\tdiffuse.rgb = mix( diffuse.rgb, fogColor.rgb, dhFog );
 #endif
 
-\t// Prisma Ultra: subtle vibrance boost
-\tfloat pr_luma = dot(diffuse.rgb, vec3(0.299, 0.587, 0.114));
-\tvec3 pr_gray = vec3(pr_luma);
-\tdiffuse.rgb = mix(pr_gray, diffuse.rgb, 1.25);
-\tdiffuse.rgb = clamp(diffuse.rgb * 1.05, 0.0, 1.0);"""
+\t// Prisma Ultra: cinematic color grade + depth pop (no resource pack)
+\tvec3 pr_color = diffuse.rgb;
+\tfloat pr_luma = dot(pr_color, vec3(0.299, 0.587, 0.114));
+\t// vibrance/saturation
+\tpr_color = mix(vec3(pr_luma), pr_color, 1.28);
+\t// contrast curve around midtones
+\tpr_color = (pr_color - 0.5) * 1.12 + 0.5;
+\t// subtle warm highlights / cool shadows
+\tfloat pr_shadow = smoothstep(0.45, 0.0, pr_luma);
+\tfloat pr_high = smoothstep(0.45, 1.0, pr_luma);
+\tpr_color += vec3(0.030, 0.015, -0.010) * pr_high;
+\tpr_color += vec3(-0.010, 0.000, 0.020) * pr_shadow;
+\t// slight exposure/gamma punch
+\tpr_color = pow(clamp(pr_color * 1.06, 0.0, 1.0), vec3(0.96));
+\tdiffuse.rgb = pr_color;"""
         if old in txt:
             txt = txt.replace(old, new)
-        # Also soften underwater near fade a bit
+
+        # Boost fake AO / shading contrast from vertex color (makes blocks pop)
+        txt = txt.replace(
+            "diffuse.rgb *= inColor.rgb;",
+            """// Prisma Ultra: stronger block shading/AO depth
+\tvec3 pr_shade = inColor.rgb;
+\tpr_shade = mix(vec3(1.0), pr_shade, 1.18);
+\tdiffuse.rgb *= clamp(pr_shade, 0.0, 1.35);"""
+        )
+        # Water clarity
         txt = txt.replace(
             """\t\tfloat alphaFadeOut = clamp(cameraDist, 0.0, 1.0);
 \t\tdiffuse.a = mix(diffuse.a, 1.0, alphaFadeOut);""",
             """\t\tfloat alphaFadeOut = clamp(cameraDist, 0.0, 1.0);
-\t\tdiffuse.a = mix(diffuse.a, 1.0, alphaFadeOut * 0.7);""")
+\t\tdiffuse.a = mix(diffuse.a, 1.0, alphaFadeOut * 0.55);
+\t\t// clearer, slightly tinted water
+\t\tdiffuse.rgb = mix(diffuse.rgb, diffuse.rgb * vec3(0.90, 1.03, 1.10), 0.35);"""
+        )
+        # Slightly richer far season tint blend
+        txt = txt.replace(
+            "diffuse.rgb *= mix(vec3(1.0,1.0,1.0), texture2D( TEXTURE_2, uv).rgb*2.0, inColor.b);",
+            "diffuse.rgb *= mix(vec3(1.0,1.0,1.0), texture2D( TEXTURE_2, uv).rgb*2.15, inColor.b);"
+        )
         if txt != orig:
             frag.write_text(txt, encoding='utf-8')
-            print('patched Prisma visuals in', frag)
+            print('patched Prisma Ultra visuals in', frag)
         else:
             print('WARN: Prisma shader pattern not found')
     else:
         print('WARN: renderchunk.fragment not found')
 
-    # 2) Make skies/fog a bit clearer by tweaking sky fragment if present
-    sky = apk_dir / 'assets/resource_packs/vanilla/shaders/sky.fragment'
+    # Vertex shader: push fog farther (Distant Horizon feel)
+    vert = apk_dir / 'assets/resource_packs/vanilla/shaders/renderchunk.vertex'
+    if vert.exists():
+        txt = vert.read_text(encoding='utf-8', errors='ignore')
+        orig = txt
+        old = """#ifdef FOG
+	#ifdef FANCY
+		float cameraDepth = length(VIEW_POS - worldPos.xyz);
+	#else
+		float cameraDepth = pos.z;
+	#endif
+#endif"""
+        new = """#ifdef FOG
+	#ifdef FANCY
+		float cameraDepth = length(VIEW_POS - worldPos.xyz);
+	#else
+		float cameraDepth = pos.z;
+	#endif
+	// Distant Horizon: extend effective depth so fog starts later
+	cameraDepth *= 0.55;
+#endif"""
+        if old in txt:
+            txt = txt.replace(old, new)
+        # Make far chunk blending softer (if present)
+        txt = txt.replace(
+            "float len = clamp(length(-worldPos.xyz) / FAR_CHUNKS_DISTANCE, 0.0, 1.0);",
+            "float len = clamp(length(-worldPos.xyz) / (FAR_CHUNKS_DISTANCE * 1.8), 0.0, 1.0);"
+        )
+        if txt != orig:
+            vert.write_text(txt, encoding='utf-8')
+            print('patched Distant Horizon fog in', vert)
+        else:
+            print('WARN: vertex fog pattern not found')
+
+    # Sky: slightly richer sky tint by biasing mix toward CURRENT_COLOR less aggressively
+    sky = apk_dir / 'assets/resource_packs/vanilla/shaders/sky.vertex'
     if sky.exists():
         txt = sky.read_text(encoding='utf-8', errors='ignore')
-        # harmless: boost sky color slightly
-        if 'gl_FragColor' in txt and 'Prisma Ultra' not in txt:
-            txt = txt.replace('gl_FragColor =', '/* Prisma Ultra sky */\ngl_FragColor =')
+        orig = txt
+        txt = txt.replace(
+            "color = mix( CURRENT_COLOR, FOG_COLOR, COLOR.r );",
+            """// Prisma Ultra sky: richer sky with softer horizon haze
+    vec4 skyCol = CURRENT_COLOR;
+    skyCol.rgb *= vec3(1.05, 1.08, 1.18);
+    color = mix( skyCol, FOG_COLOR, COLOR.r * 0.65 );"""
+        )
+        if txt != orig:
             sky.write_text(txt, encoding='utf-8')
-            print('touched', sky)
+            print('patched sky shader', sky)
+
+def boost_image(path: Path, sat=1.35, con=1.10, bri=1.03):
+    try:
+        img = Image.open(path).convert('RGBA')
+    except Exception as e:
+        print('WARN: cannot open image', path, e)
+        return False
+    r,g,b,a = img.split()
+    rgb = Image.merge('RGB', (r,g,b))
+    rgb = ImageEnhance.Color(rgb).enhance(sat)
+    rgb = ImageEnhance.Contrast(rgb).enhance(con)
+    rgb = ImageEnhance.Brightness(rgb).enhance(bri)
+    r2,g2,b2 = rgb.split()
+    out = Image.merge('RGBA', (r2,g2,b2,a))
+    out.save(path)
+    print('boosted image', path)
+    return True
+
+def patch_textures(apk_dir: Path):
+    # No user resource pack: we tweak built-in vanilla textures/colormaps.
+    targets = [
+        'assets/resource_packs/vanilla/textures/colormap/grass.png',
+        'assets/resource_packs/vanilla/textures/colormap/foliage.png',
+        'assets/resource_packs/vanilla/textures/colormap/swamp_grass.png',
+        'assets/resource_packs/vanilla/textures/environment/sun.png',
+        'assets/resource_packs/vanilla/textures/environment/moon_phases.png',
+        'assets/resource_packs/vanilla/textures/blocks/water_still.png',
+        'assets/resource_packs/vanilla/textures/blocks/water_flow.png',
+    ]
+    for rel in targets:
+        p = apk_dir / rel
+        if p.exists():
+            # stronger for foliage/grass, gentler for water/sun
+            if 'colormap' in rel:
+                boost_image(p, sat=1.45, con=1.12, bri=1.04)
+            elif 'water' in rel:
+                boost_image(p, sat=1.15, con=1.05, bri=1.06)
+            else:
+                boost_image(p, sat=1.20, con=1.08, bri=1.03)
 
 def patch_lib_render_distance(lib_path: Path):
-    # Best-effort binary patch: bump obvious small max values in libminecraftpe.so.
-    # This is risky/heuristic; we only do safe textual-adjacent numeric patches where possible.
-    # MCPE 1.0.5 stores option names; actual limits are compiled in. Without full disasm here,
-    # we try a conservative ARM/thumb immediate pattern replacement is not reliable.
-    # Instead we ensure options default is very high and rely on shader fog reduction for
-    # "distant horizon" perception. We log for manual follow-up.
+    # Best-effort binary patch placeholder: risky to blind-patch without disasm.
     if not lib_path.exists():
         print('WARN: lib not found for render distance patch:', lib_path)
         return False
-    data = lib_path.read_bytes()
-    # Heuristic: some builds use 6/8/12/16 chunk caps as bytes in tables; too risky to flip blindly.
-    # We leave binary intact to avoid corrupting the game.
-    print('INFO: native render-distance limit patch skipped (needs targeted ARM patch); using options+fog Distant Horizon workaround')
+    print('INFO: native render-distance hard-cap patch skipped (needs targeted ARM disasm); using shader+defaults Distant Horizon workaround')
     return False
 
 def main():
@@ -199,8 +301,9 @@ def main():
     # 120Hz smali injection (best-effort)
     inject_120hz_smali(work/'apk')
 
-    # Prisma Ultra / Distant Horizon visuals
-    patch_prisma_visuals(work/'apk')
+    # Prisma Ultra / Distant Horizon visuals + color
+    patch_prisma_ultra_shaders(work/'apk')
+    patch_textures(work/'apk')
 
     # Native render distance (best-effort / logged)
     lib = work/'apk/lib/armeabi-v7a/libminecraftpe.so'

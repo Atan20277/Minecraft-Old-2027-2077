@@ -10,7 +10,7 @@ on:
       out_name:
         description: 'Output APK name'
         required: true
-        default: 'minecraft-pe-1-0-5-patched-120fps.apk'
+        default: 'minecraft-pe-1-0-5-patched-ultra.apk'
 
 jobs:
   build:
@@ -28,10 +28,9 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y apktool zipalign apksigner aapt || sudo apt-get install -y apktool apksigner
+          sudo apt-get install -y apktool zipalign apksigner aapt python3-pil || sudo apt-get install -y apktool apksigner python3-pil
+          python3 -c "from PIL import Image; print('PIL OK')"
           echo "apktool:" && apktool --version || true
-          echo "apksigner:" && which apksigner || true
-          echo "zipalign:" && which zipalign || true
 
       - name: Apply patch and rebuild APK
         run: |

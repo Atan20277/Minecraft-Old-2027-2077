@@ -3,3 +3,4 @@ build_work/
 *.keystore
 *.idsig
 *.apk.idsig
+__pycache__/
